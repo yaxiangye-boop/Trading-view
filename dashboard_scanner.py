@@ -1,8 +1,8 @@
 """
 Dashboard & Scanner Kripto + XAUUSDT bergaya TradingView (Streamlit + Plotly)
-Sumber data: Publik Read-Only REST API (tanpa API key).
-- Kripto: Binance Spot API
-- XAUUSDT: Binance Futures -> fallback Bybit Linear -> fallback Binance Spot PAXGUSDT
+Sumber data: Publik Read-Only REST API (tanpa API key) dengan fallback ramah Cloud (US) & Lokal:
+- Kripto: data-api.binance.vision -> Binance Spot -> KuCoin -> Coinbase Exchange
+- XAUUSDT: Yahoo Finance (GC=F / XAUUSD=X) -> data-api.binance.vision (PAXGUSDT) -> Binance Futures -> Bybit
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ import streamlit as st
 from plotly.subplots import make_subplots
 
 # ---------------------------------------------------------------------------
-# KONFIGURASI HALAMAN & GAYA DARK ALA TRADINGVIEW
+# KONFIGURASI HALAMAN & GAYA DARK ALA TRADINGVIEW (HIGH-CONTRAST)
 # ---------------------------------------------------------------------------
 st.set_page_config(
     page_title="Crypto & XAUUSDT Scanner",
@@ -29,9 +29,10 @@ st.set_page_config(
 
 TV_BG = "#131722"
 TV_PANEL = "#1e222d"
-TV_BORDER = "#2a2e39"
-TV_TEXT = "#d1d4dc"
-TV_MUTED = "#787b86"
+TV_INPUT = "#262b38"
+TV_BORDER = "#2f3545"
+TV_TEXT = "#e5e9f0"
+TV_MUTED = "#9aa0ac"
 TV_GREEN = "#26a69a"
 TV_RED = "#ef5350"
 TV_BLUE = "#2962ff"
@@ -41,17 +42,50 @@ TV_ORANGE = "#ff9800"
 st.markdown(
     f"""
     <style>
-        .stApp {{
-            background-color: {TV_BG};
-            color: {TV_TEXT};
+        .stApp, [data-testid="stHeader"], [data-testid="stAppViewContainer"] {{
+            background-color: {TV_BG} !important;
+            color: {TV_TEXT} !important;
         }}
         section[data-testid="stSidebar"] {{
-            background-color: {TV_PANEL};
+            background-color: {TV_PANEL} !important;
             border-right: 1px solid {TV_BORDER};
         }}
+        section[data-testid="stSidebar"] * {{
+            color: {TV_TEXT} !important;
+        }}
+        section[data-testid="stSidebar"] textarea,
+        section[data-testid="stSidebar"] input,
+        section[data-testid="stSidebar"] div[data-baseweb="select"] > div {{
+            background-color: {TV_INPUT} !important;
+            color: {TV_TEXT} !important;
+            border-color: {TV_BORDER} !important;
+        }}
+        section[data-testid="stSidebar"] button {{
+            background-color: {TV_BLUE} !important;
+            color: #ffffff !important;
+            border: none !important;
+        }}
+        section[data-testid="stSidebar"] button:hover {{
+            background-color: #1e53e5 !important;
+        }}
+        /* Main area text & inputs */
+        h1, h2, h3, h4, p, span, label, div[data-testid="stMarkdownContainer"] {{
+            color: {TV_TEXT};
+        }}
+        div[data-testid="stSelectbox"] div[data-baseweb="select"] > div,
+        div[data-testid="stNumberInput"] input {{
+            background-color: {TV_INPUT} !important;
+            color: {TV_TEXT} !important;
+            border-color: {TV_BORDER} !important;
+        }}
+        div[data-testid="stExpander"] {{
+            background-color: {TV_PANEL} !important;
+            border: 1px solid {TV_BORDER} !important;
+            border-radius: 8px;
+        }}
         div[data-testid="stMetric"] {{
-            background-color: {TV_PANEL};
-            border: 1px solid {TV_BORDER};
+            background-color: {TV_PANEL} !important;
+            border: 1px solid {TV_BORDER} !important;
             border-radius: 8px;
             padding: 10px 14px;
         }}
@@ -61,7 +95,12 @@ st.markdown(
         }}
         div[data-testid="stMetricValue"] {{
             color: {TV_TEXT} !important;
-            font-size: 1.2rem !important;
+            font-size: 1.18rem !important;
+        }}
+        div[data-testid="stAlert"] {{
+            background-color: {TV_PANEL} !important;
+            color: {TV_TEXT} !important;
+            border: 1px solid {TV_BORDER} !important;
         }}
         .regime-banner {{
             padding: 10px 16px;
@@ -72,14 +111,14 @@ st.markdown(
             font-size: 0.92rem;
         }}
         .regime-on {{
-            background-color: rgba(38, 166, 154, 0.14);
+            background-color: rgba(38, 166, 154, 0.16);
             border-color: {TV_GREEN};
-            color: #6ee7d8;
+            color: #6ee7d8 !important;
         }}
         .regime-off {{
-            background-color: rgba(239, 83, 80, 0.14);
+            background-color: rgba(239, 83, 80, 0.16);
             border-color: {TV_RED};
-            color: #fca5a5;
+            color: #fca5a5 !important;
         }}
     </style>
     """,
@@ -100,19 +139,24 @@ DEFAULT_WATCHLIST = [
     "NEARUSDT",
 ]
 
-BYBIT_INTERVAL_MAP = {
-    "15m": "15",
-    "1h": "60",
-    "4h": "240",
-    "1d": "D",
-    "1w": "W",
+BYBIT_INTERVAL_MAP = {"15m": "15", "1h": "60", "4h": "240", "1d": "D", "1w": "W"}
+KUCOIN_INTERVAL_MAP = {"15m": "15min", "1h": "1hour", "4h": "4hour", "1d": "1day", "1w": "1week"}
+COINBASE_GRAN_MAP = {"15m": 900, "1h": 3600, "4h": 21600, "1d": 86400, "1w": 86400}
+YF_INTERVAL_MAP = {
+    "15m": ("15m", "1mo"),
+    "1h": ("60m", "3mo"),
+    "4h": ("60m", "6mo"),  # di-resample ke 4H
+    "1d": ("1d", "2y"),
+    "1w": ("1wk", "5y"),
 }
 
-HEADERS = {"User-Agent": "Mozilla/5.0 (TradingView-Style-Scanner/1.0)"}
+HEADERS = {
+    "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+}
 
 
 # ---------------------------------------------------------------------------
-# FUNGSI FORMAT ANGKA & DATA FETCHER (READ-ONLY PUBLIC API)
+# FUNGSI FORMAT ANGKA & DATA FETCHER (RAMAH STREAMLIT CLOUD / US IP)
 # ---------------------------------------------------------------------------
 def fmt_price(val: float) -> str:
     if val is None or (isinstance(val, float) and math.isnan(val)):
@@ -137,6 +181,19 @@ def _parse_binance_klines(raw: list) -> pd.DataFrame:
     for c in ["open", "high", "low", "close", "volume"]:
         df[c] = df[c].astype(float)
     return df[["timestamp", "open", "high", "low", "close", "volume"]].reset_index(drop=True)
+
+
+def _fetch_binance_vision(symbol: str, interval: str, limit: int) -> pd.DataFrame:
+    """Mirror data publik resmi Binance (tidak memblokir IP US/Streamlit Cloud)."""
+    url = "https://data-api.binance.vision/api/v3/klines"
+    r = requests.get(
+        url,
+        params={"symbol": symbol, "interval": interval, "limit": limit},
+        headers=HEADERS,
+        timeout=10,
+    )
+    r.raise_for_status()
+    return _parse_binance_klines(r.json())
 
 
 def _fetch_binance_spot(symbol: str, interval: str, limit: int) -> pd.DataFrame:
@@ -179,9 +236,9 @@ def _fetch_bybit_linear(symbol: str, interval: str, limit: int) -> pd.DataFrame:
     r.raise_for_status()
     payload = r.json()
     if payload.get("retCode") != 0 or not payload.get("result", {}).get("list"):
-        raise ValueError(f"Bybit tidak mengembalikan data untuk {symbol}")
+        raise ValueError(f"Bybit kosong untuk {symbol}")
     rows = payload["result"]["list"]
-    rows.reverse()  # Bybit mengembalikan terbaru -> terlama
+    rows.reverse()
     df = pd.DataFrame(rows, columns=["open_time", "open", "high", "low", "close", "volume", "turnover"])
     df["timestamp"] = pd.to_datetime(df["open_time"].astype("int64"), unit="ms", utc=True).dt.tz_convert("Asia/Jakarta")
     for c in ["open", "high", "low", "close", "volume"]:
@@ -189,20 +246,110 @@ def _fetch_bybit_linear(symbol: str, interval: str, limit: int) -> pd.DataFrame:
     return df[["timestamp", "open", "high", "low", "close", "volume"]].reset_index(drop=True)
 
 
+def _fetch_kucoin(symbol: str, interval: str, limit: int) -> pd.DataFrame:
+    base = symbol.replace("USDT", "")
+    pair = f"{base}-USDT"
+    url = "https://api.kucoin.com/api/v1/market/candles"
+    r = requests.get(
+        url,
+        params={"type": KUCOIN_INTERVAL_MAP[interval], "symbol": pair},
+        headers=HEADERS,
+        timeout=10,
+    )
+    r.raise_for_status()
+    payload = r.json()
+    if payload.get("code") != "200000" or not payload.get("data"):
+        raise ValueError(f"KuCoin kosong untuk {pair}")
+    rows = payload["data"][:limit]
+    rows.reverse()
+    df = pd.DataFrame(rows, columns=["open_time", "open", "close", "high", "low", "volume", "turnover"])
+    df["timestamp"] = pd.to_datetime(df["open_time"].astype("int64"), unit="s", utc=True).dt.tz_convert("Asia/Jakarta")
+    for c in ["open", "high", "low", "close", "volume"]:
+        df[c] = df[c].astype(float)
+    return df[["timestamp", "open", "high", "low", "close", "volume"]].reset_index(drop=True)
+
+
+def _fetch_coinbase(symbol: str, interval: str, limit: int) -> pd.DataFrame:
+    base = symbol.replace("USDT", "")
+    product = f"{base}-USD"
+    gran = COINBASE_GRAN_MAP[interval]
+    url = f"https://api.exchange.coinbase.com/products/{product}/candles"
+    r = requests.get(url, params={"granularity": gran}, headers=HEADERS, timeout=10)
+    r.raise_for_status()
+    rows = r.json()
+    if not isinstance(rows, list) or len(rows) == 0:
+        raise ValueError(f"Coinbase kosong untuk {product}")
+    rows = rows[:limit]
+    rows.reverse()
+    df = pd.DataFrame(rows, columns=["time", "low", "high", "open", "close", "volume"])
+    df["timestamp"] = pd.to_datetime(df["time"], unit="s", utc=True).dt.tz_convert("Asia/Jakarta")
+    for c in ["open", "high", "low", "close", "volume"]:
+        df[c] = df[c].astype(float)
+    if interval == "1w":
+        df = df.set_index("timestamp").resample("1W").agg(
+            {"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"}
+        ).dropna().reset_index()
+    return df[["timestamp", "open", "high", "low", "close", "volume"]].reset_index(drop=True)
+
+
+def _fetch_yahoo_gold(ticker: str, interval: str, limit: int) -> pd.DataFrame:
+    yf_interval, yf_range = YF_INTERVAL_MAP[interval]
+    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{ticker}"
+    r = requests.get(
+        url,
+        params={"interval": yf_interval, "range": yf_range},
+        headers=HEADERS,
+        timeout=10,
+    )
+    r.raise_for_status()
+    data = r.json()
+    result = data.get("chart", {}).get("result")
+    if not result:
+        raise ValueError(f"Yahoo Finance kosong untuk {ticker}")
+    node = result[0]
+    ts = node.get("timestamp", [])
+    quote = node.get("indicators", {}).get("quote", [{}])[0]
+    df = pd.DataFrame(
+        {
+            "timestamp": pd.to_datetime(ts, unit="s", utc=True).tz_convert("Asia/Jakarta"),
+            "open": quote.get("open", []),
+            "high": quote.get("high", []),
+            "low": quote.get("low", []),
+            "close": quote.get("close", []),
+            "volume": quote.get("volume", []),
+        }
+    ).dropna(subset=["open", "high", "low", "close"])
+    df["volume"] = df["volume"].fillna(0.0).astype(float)
+    if interval == "4h":
+        df = (
+            df.set_index("timestamp")
+            .resample("4h")
+            .agg({"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"})
+            .dropna(subset=["open", "high", "low", "close"])
+            .reset_index()
+        )
+    return df.tail(limit).reset_index(drop=True)
+
+
 @st.cache_data(ttl=30, show_spinner=False)
 def fetch_ohlcv(symbol: str, interval: str, limit: int = 200) -> Tuple[Optional[pd.DataFrame], str, Optional[str]]:
-    """Ambil data OHLCV dengan fallback otomatis untuk XAUUSDT."""
+    """Ambil data OHLCV dengan rantai fallback yang ramah Streamlit Cloud (US) & Lokal."""
     sym = symbol.strip().upper().replace("/", "")
     errors: List[str] = []
 
     if sym == "XAUUSDT":
         attempts = [
+            ("Binance Vision (PAXG)", lambda: _fetch_binance_vision("PAXGUSDT", interval, limit)),
+            ("Yahoo Gold (GC=F)", lambda: _fetch_yahoo_gold("GC=F", interval, limit)),
             ("Binance Futures", lambda: _fetch_binance_futures("XAUUSDT", interval, limit)),
             ("Bybit Linear", lambda: _fetch_bybit_linear("XAUUSDT", interval, limit)),
-            ("Binance Spot (PAXG proxy)", lambda: _fetch_binance_spot("PAXGUSDT", interval, limit)),
+            ("Binance Spot (PAXG)", lambda: _fetch_binance_spot("PAXGUSDT", interval, limit)),
         ]
     else:
         attempts = [
+            ("Binance Vision", lambda: _fetch_binance_vision(sym, interval, limit)),
+            ("KuCoin Spot", lambda: _fetch_kucoin(sym, interval, limit)),
+            ("Coinbase USD", lambda: _fetch_coinbase(sym, interval, limit)),
             ("Binance Spot", lambda: _fetch_binance_spot(sym, interval, limit)),
             ("Binance Futures", lambda: _fetch_binance_futures(sym, interval, limit)),
         ]
@@ -212,10 +359,11 @@ def fetch_ohlcv(symbol: str, interval: str, limit: int = 200) -> Tuple[Optional[
             df = fn()
             if df is not None and len(df) >= 30:
                 return df, source_name, None
+            errors.append(f"{source_name}: data terlalu sedikit")
         except Exception as exc:
-            errors.append(f"{source_name}: {exc}")
+            errors.append(f"{source_name}: {str(exc)[:100]}")
 
-    return None, "Gagal", "; ".join(errors)
+    return None, "Gagal", " | ".join(errors)
 
 
 # ---------------------------------------------------------------------------
@@ -231,41 +379,34 @@ def add_indicators(df: pd.DataFrame) -> pd.DataFrame:
     out["ema20"] = close.ewm(span=20, adjust=False).mean()
     out["ema50"] = close.ewm(span=50, adjust=False).mean()
 
-    # RSI 14 (Wilder smoothing)
     delta = close.diff()
     gain = delta.clip(lower=0.0)
     loss = -delta.clip(upper=0.0)
     avg_gain = gain.ewm(alpha=1 / 14, min_periods=14, adjust=False).mean()
     avg_loss = loss.ewm(alpha=1 / 14, min_periods=14, adjust=False).mean()
     rs = avg_gain / avg_loss.replace(0, np.nan)
-    out["rsi14"] = 100 - (100 / (1 + rs))
-    out["rsi14"] = out["rsi14"].fillna(50.0)
+    out["rsi14"] = (100 - (100 / (1 + rs))).fillna(50.0)
 
-    # ATR 14
     prev_close = close.shift(1)
     tr = pd.concat(
-        [
-            high - low,
-            (high - prev_close).abs(),
-            (low - prev_close).abs(),
-        ],
+        [high - low, (high - prev_close).abs(), (low - prev_close).abs()],
         axis=1,
     ).max(axis=1)
     out["atr14"] = tr.ewm(alpha=1 / 14, min_periods=14, adjust=False).mean()
 
-    # Swing Support / Resistance 20 candle sebelumnya
     out["support20"] = low.rolling(20, min_periods=10).min()
     out["resistance20"] = high.rolling(20, min_periods=10).max()
     return out
 
 
-def analyze_symbol(symbol: str, interval: str, limit: int, max_atr_dist: float, max_rsi: float) -> Optional[Dict]:
+def analyze_symbol(
+    symbol: str, interval: str, limit: int, max_atr_dist: float, max_rsi: float
+) -> Tuple[Optional[Dict], Optional[str]]:
     df, source, err = fetch_ohlcv(symbol, interval, limit)
     if df is None or err is not None:
-        return None
+        return None, err
 
     df = add_indicators(df)
-    # Gunakan candle close terakhir yang sudah tertutup sebagai acuan sinyal utama
     curr = df.iloc[-1]
     prev = df.iloc[-2]
     closed = df.iloc[-2]
@@ -280,7 +421,6 @@ def analyze_symbol(symbol: str, interval: str, limit: int, max_atr_dist: float, 
     atr = float(curr["atr14"]) if not pd.isna(curr["atr14"]) and curr["atr14"] > 0 else price * 0.01
     atr_pct = (atr / price) * 100.0
 
-    # Support & Resistance dari 20 candle tertutup terakhir
     recent_window = df.iloc[-22:-2]
     support = float(recent_window["low"].min())
     resistance = float(recent_window["high"].max())
@@ -288,7 +428,6 @@ def analyze_symbol(symbol: str, interval: str, limit: int, max_atr_dist: float, 
     dist_ema20_atr = (price - ema20) / atr if atr > 0 else 0.0
     room_to_res_pct = ((resistance - price) / price) * 100.0 if price > 0 else 0.0
 
-    # Status Trend
     if price > ema20 and ema20 > ema50:
         trend = "Bullish"
     elif price < ema20 and ema20 < ema50:
@@ -296,7 +435,6 @@ def analyze_symbol(symbol: str, interval: str, limit: int, max_atr_dist: float, 
     else:
         trend = "Sideways"
 
-    # Deteksi Trigger Price Action pada candle tertutup terakhir
     body = abs(float(closed["close"]) - float(closed["open"]))
     c_range = max(float(closed["high"]) - float(closed["low"]), 1e-12)
     lower_wick = min(float(closed["open"]), float(closed["close"])) - float(closed["low"])
@@ -316,7 +454,6 @@ def analyze_symbol(symbol: str, interval: str, limit: int, max_atr_dist: float, 
     if abs(dist_ema20_atr) <= 0.6 and ema20 >= ema50:
         signals.append("Pullback EMA20")
 
-    # Anti-FOMO & Anti-Pucuk Filter
     is_extended = dist_ema20_atr > max_atr_dist
     is_overbought = rsi >= max_rsi
     if is_extended:
@@ -349,25 +486,24 @@ def analyze_symbol(symbol: str, interval: str, limit: int, max_atr_dist: float, 
         "signal": signal_text,
         "fomo_status": fomo_status,
         "has_valid_signal": has_valid_signal,
-    }
+    }, None
 
 
-def get_btc_regime() -> Tuple[str, bool, float, float]:
-    """BTC Guard pada timeframe 4H."""
-    df, _, err = fetch_ohlcv("BTCUSDT", "4h", 100)
+def get_btc_regime() -> Tuple[str, bool, Optional[str]]:
+    df, source, err = fetch_ohlcv("BTCUSDT", "4h", 100)
     if df is None or err is not None:
-        return "Data BTC 4H tidak tersedia", False, 0.0, 0.0
+        return "Data BTC 4H tidak tersedia", False, err
     df = add_indicators(df)
     last = df.iloc[-1]
     btc_price = float(last["close"])
     btc_ema20 = float(last["ema20"])
     is_risk_on = btc_price >= btc_ema20
     label = (
-        f"BTC 4H REGIME: RISK-ON  |  BTC {fmt_price(btc_price)} ≥ EMA20 {fmt_price(btc_ema20)}"
+        f"BTC 4H REGIME: RISK-ON  |  BTC {fmt_price(btc_price)} ≥ EMA20 {fmt_price(btc_ema20)} ({source})"
         if is_risk_on
-        else f"BTC 4H REGIME: DEFENSIVE (Waspada Counter-Trend)  |  BTC {fmt_price(btc_price)} < EMA20 {fmt_price(btc_ema20)}"
+        else f"BTC 4H REGIME: DEFENSIVE (Waspada Counter-Trend)  |  BTC {fmt_price(btc_price)} < EMA20 {fmt_price(btc_ema20)} ({source})"
     )
-    return label, is_risk_on, btc_price, btc_ema20
+    return label, is_risk_on, None
 
 
 # ---------------------------------------------------------------------------
@@ -389,7 +525,6 @@ def build_tv_chart(
         row_heights=[0.62, 0.16, 0.22],
     )
 
-    # 1. Candlestick
     fig.add_trace(
         go.Candlestick(
             x=df["timestamp"],
@@ -450,14 +585,12 @@ def build_tv_chart(
             annotation_font_color="#66bb6a", row=1, col=1,
         )
 
-    # 2. Volume
     vol_colors = [TV_GREEN if c >= o else TV_RED for c, o in zip(df["close"], df["open"])]
     fig.add_trace(
-        go.Bar(x=df["timestamp"], y=df["volume"], name="Volume", marker_color=vol_colors, opacity=0.7),
+        go.Bar(x=df["timestamp"], y=df["volume"], name="Volume", marker_color=vol_colors, opacity=0.75),
         row=2, col=1,
     )
 
-    # 3. RSI 14
     fig.add_trace(
         go.Scatter(x=df["timestamp"], y=df["rsi14"], mode="lines", name="RSI 14", line=dict(color="#b388ff", width=1.4)),
         row=3, col=1,
@@ -533,30 +666,33 @@ with st.sidebar:
 # HEADER & BTC 4H REGIME GUARD
 # ---------------------------------------------------------------------------
 st.markdown("## 📊 Crypto & XAUUSDT TradingView-Style Scanner")
-regime_text, is_risk_on, _, _ = get_btc_regime()
+regime_text, is_risk_on, regime_err = get_btc_regime()
 regime_cls = "regime-on" if is_risk_on else "regime-off"
 st.markdown(f'<div class="regime-banner {regime_cls}">{regime_text}</div>', unsafe_allow_html=True)
 
-# Pindai seluruh watchlist
 results: List[Dict] = []
-failed_symbols: List[str] = []
+failed_details: List[Tuple[str, str]] = []
 
 with st.spinner(f"Memindai {len(watchlist)} pair di timeframe {timeframe}..."):
     for sym in watchlist:
-        res = analyze_symbol(sym, timeframe, candle_limit, max_atr_dist, max_rsi)
+        res, err = analyze_symbol(sym, timeframe, candle_limit, max_atr_dist, max_rsi)
         if res:
             results.append(res)
         else:
-            failed_symbols.append(sym)
+            failed_details.append((sym, err or "Tidak diketahui"))
 
 if not results:
-    st.error("Belum ada data pair yang berhasil dimuat. Periksa koneksi internet atau nama simbol.")
+    st.error("Belum ada data pair yang berhasil dimuat dari semua sumber API.")
+    with st.expander("Lihat Detail Error Koneksi API"):
+        if regime_err:
+            st.write(f"**BTCUSDT (4H):** {regime_err}")
+        for sym, err in failed_details[:5]:
+            st.write(f"**{sym}:** {err}")
     st.stop()
 
-if failed_symbols:
-    st.caption(f"Tidak bisa memuat data untuk: {', '.join(failed_symbols)}")
+if failed_details:
+    st.caption(f"Pair belum tersedia: {', '.join(s for s, _ in failed_details)}")
 
-# Filter hasil scanner
 filtered_results = results
 if only_valid:
     filtered_results = [r for r in filtered_results if r["has_valid_signal"]]
@@ -635,12 +771,11 @@ table_rows = [
 ]
 
 if table_rows:
-    df_table = pd.DataFrame(table_rows)
-    st.dataframe(df_table, use_container_width=True, hide_index=True)
+    st.dataframe(pd.DataFrame(table_rows), use_container_width=True, hide_index=True)
 else:
     st.info("Tidak ada pair yang lolos filter saat ini. Coba nonaktifkan filter di sidebar.")
 
 st.caption(
-    "Catatan: Data bersifat read-only dari API publik. XAUUSDT menggunakan Binance Futures → fallback Bybit Linear → fallback PAXGUSDT (Spot). "
+    "Catatan: Data bersifat read-only dari API publik (ramah Streamlit Cloud & lokal). "
     "Gunakan selalu konfirmasi candle close dan disiplin risiko."
 )
